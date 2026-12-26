@@ -1464,6 +1464,71 @@ function copyVerse(code, ch, v) {
 }
 
 /* ---------- audio ---------- */
+/* Chrome Android: getVoices() sering kosong pada panggilan pertama dan
+   speak() tepat setelah cancel() bisa diam tanpa error. Karena itu suara
+   ditunggu (voiceschanged / timeout), ada jeda setelah cancel, resume()
+   dipanggil sebelum speak, dan teks panjang dipecah per potongan. */
+function pickVoice() {
+  var voices = window.speechSynthesis.getVoices() || [];
+  var voice = null;
+  voices.forEach(function (v) { if (!voice && v.lang && v.lang.toLowerCase().indexOf("id") === 0) voice = v; });
+  if (!voice) voices.forEach(function (v) { if (!voice && v.lang && v.lang.toLowerCase().indexOf("ms") === 0) voice = v; });
+  return voice; /* null = biarkan perangkat memilih, lang tetap id-ID */
+}
+function ensureVoices(cb) {
+  if (!("speechSynthesis" in window)) { cb(); return; }
+  if (window.speechSynthesis.getVoices().length) { cb(); return; }
+  var done = false;
+  function finish() {
+    if (done) return;
+    done = true;
+    if (window.speechSynthesis.removeEventListener) {
+      window.speechSynthesis.removeEventListener("voiceschanged", finish);
+    }
+    cb();
+  }
+  if (window.speechSynthesis.addEventListener) {
+    window.speechSynthesis.addEventListener("voiceschanged", finish);
+  }
+  window.speechSynthesis.getVoices(); /* memicu pemuatan daftar suara */
+  setTimeout(finish, 1200); /* jangan menggantung bila event tidak datang */
+}
+function speakUtterance(utter, retried) {
+  ensureVoices(function () {
+    var voice = pickVoice();
+    if (voice && !retried) utter.voice = voice;
+    var prevError = utter.onerror;
+    utter.onerror = function (e) {
+      if (!retried && e && e.error !== "canceled" && e.error !== "interrupted") {
+        /* coba sekali lagi tanpa voice eksplisit */
+        var retry = new SpeechSynthesisUtterance(utter.text);
+        retry.lang = "id-ID";
+        retry.rate = utter.rate;
+        retry.onstart = utter.onstart;
+        retry.onend = utter.onend;
+        retry.onerror = prevError;
+        speakUtterance(retry, true);
+        return;
+      }
+      if (prevError) prevError(e);
+    };
+    try { window.speechSynthesis.resume(); } catch (e) {}
+    window.speechSynthesis.speak(utter);
+  });
+}
+function chunkText(text) {
+  var parts = [];
+  var rest = text;
+  while (rest.length > 180) {
+    var cut = rest.lastIndexOf(". ", 180);
+    if (cut < 60) cut = rest.lastIndexOf(" ", 180);
+    if (cut < 60) cut = 180;
+    parts.push(rest.slice(0, cut + 1).trim());
+    rest = rest.slice(cut + 1).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
 function stopAudio() {
   if (audio.session) audio.session.cancelled = true;
   audio.session = null;
@@ -1486,30 +1551,31 @@ function speakVerse(code, ch, verse, rate) {
   var spoken = verse === 1
     ? book.name + " pasal " + ch + ". Ayat 1. " + text
     : "Ayat " + verse + ". " + text;
-  var utter = new SpeechSynthesisUtterance(spoken);
-  utter.lang = "id-ID";
-  utter.rate = rate;
-  var voices = window.speechSynthesis.getVoices();
-  var voice = null;
-  voices.forEach(function (v) { if (!voice && v.lang.toLowerCase().indexOf("id") === 0) voice = v; });
-  if (!voice) voices.forEach(function (v) { if (!voice && v.lang.toLowerCase().indexOf("ms") === 0) voice = v; });
-  if (voice) utter.voice = voice;
-  utter.onstart = function () {
+  var chunks = chunkText(spoken);
+  function speakChunk(i) {
     if (session.cancelled) return;
-    audio.status = "playing";
-    audio.speakingVerse = verse;
-    renderKeepScroll();
-    var el = document.getElementById("ayat-" + verse);
-    if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
-  };
-  utter.onend = function () { if (!session.cancelled) speakVerse(code, ch, verse + 1, rate); };
-  utter.onerror = function (e) {
-    if (session.cancelled || e.error === "canceled" || e.error === "interrupted") return;
-    stopAudio();
-    showNotice("Audio tidak bisa diputar di perangkat ini. Coba lagi.");
-    renderKeepScroll();
-  };
-  window.speechSynthesis.speak(utter);
+    if (i >= chunks.length) { speakVerse(code, ch, verse + 1, rate); return; }
+    var utter = new SpeechSynthesisUtterance(chunks[i]);
+    utter.lang = "id-ID";
+    utter.rate = rate;
+    utter.onstart = function () {
+      if (session.cancelled) return;
+      audio.status = "playing";
+      audio.speakingVerse = verse;
+      renderKeepScroll();
+      var el = document.getElementById("ayat-" + verse);
+      if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    };
+    utter.onend = function () { if (!session.cancelled) speakChunk(i + 1); };
+    utter.onerror = function (e) {
+      if (session.cancelled || e.error === "canceled" || e.error === "interrupted") return;
+      stopAudio();
+      showNotice("Audio tidak bisa diputar di perangkat ini. Coba lagi.");
+      renderKeepScroll();
+    };
+    speakUtterance(utter, false);
+  }
+  speakChunk(0);
 }
 function startAudio() {
   if (!("speechSynthesis" in window)) {
@@ -1526,7 +1592,9 @@ function startAudio() {
   window.speechSynthesis.cancel();
   audio.status = "playing";
   renderKeepScroll();
-  speakVerse(state.bookCode, state.chapter, audio.speakingVerse || 1, audio.rate);
+  var verse = audio.speakingVerse || 1;
+  var code = state.bookCode, ch = state.chapter, rate = audio.rate;
+  setTimeout(function () { speakVerse(code, ch, verse, rate); }, 250);
 }
 function pauseAudio() {
   window.speechSynthesis.pause();
@@ -1539,7 +1607,9 @@ function changeAudioRate(rate) {
     if (audio.session) audio.session.cancelled = true;
     window.speechSynthesis.cancel();
     audio.status = "playing";
-    speakVerse(state.bookCode, state.chapter, audio.speakingVerse, rate);
+    var verse = audio.speakingVerse;
+    var code = state.bookCode, ch = state.chapter;
+    setTimeout(function () { speakVerse(code, ch, verse, rate); }, 250);
   }
   renderKeepScroll();
 }
@@ -1559,15 +1629,12 @@ function toggleDailyAudio() {
     "Ayat hari ini. " + refLabel(daily.code, daily.chapter, daily.verse) + ". " + daily.text
   );
   utter.lang = "id-ID";
-  var voices = window.speechSynthesis.getVoices();
-  for (var i = 0; i < voices.length; i++) {
-    if (voices[i].lang.toLowerCase().indexOf("id") === 0) { utter.voice = voices[i]; break; }
-  }
   utter.onend = function () { state.dailySpeaking = false; renderKeepScroll(); };
   utter.onerror = function () { state.dailySpeaking = false; renderKeepScroll(); };
   state.dailySpeaking = true;
   renderKeepScroll();
-  window.speechSynthesis.speak(utter);
+  window.speechSynthesis.cancel();
+  setTimeout(function () { speakUtterance(utter, false); }, 250);
 }
 
 /* ---------- navigasi ---------- */
