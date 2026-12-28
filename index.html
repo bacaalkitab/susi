@@ -1637,9 +1637,12 @@ function startAudio() {
     return;
   }
   if (audio.status === "paused") {
-    window.speechSynthesis.resume();
+    window.speechSynthesis.cancel();
     audio.status = "playing";
     renderKeepScroll();
+    var resumeVerse = audio.speakingVerse || 1;
+    var resumeCode = state.bookCode, resumeCh = state.chapter, resumeRate = audio.rate;
+    setTimeout(function () { speakVerse(resumeCode, resumeCh, resumeVerse, resumeRate); }, 250);
     return;
   }
   if (audio.session) audio.session.cancelled = true;
@@ -1651,7 +1654,9 @@ function startAudio() {
   setTimeout(function () { speakVerse(code, ch, verse, rate); }, 250);
 }
 function pauseAudio() {
-  window.speechSynthesis.pause();
+  if (audio.session) audio.session.cancelled = true;
+  audio.session = null;
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   audio.status = "paused";
   renderKeepScroll();
 }
@@ -1996,11 +2001,11 @@ function readerHTML() {
     h += "</div>";
   } else {
     h += '<div class="tool-row">';
-    h += '<button type="button" class="accent" data-action="audio-toggle" aria-label="' +
-      (audio.status === "playing" ? "Jeda audio bacaan" : "Dengarkan " + esc(refLabel(state.bookCode, chapter))) + '">' +
-      icon(audio.status === "playing" ? ICONS.pause : ICONS.volume, 17) +
-      (audio.status === "playing" ? "Jeda" : audio.status === "paused" ? "Lanjut" : "Dengarkan") +
-      "</button>";
+    if (audio.status === "idle") {
+      h += '<button type="button" class="accent" data-action="audio-toggle" aria-label="Dengarkan ' +
+        esc(refLabel(state.bookCode, chapter)) + '">' +
+        icon(ICONS.volume, 17) + "Dengarkan</button>";
+    }
     h += '<button type="button" class="plain" data-action="focus-on" aria-label="Masuk mode fokus">' +
       icon(ICONS.focus, 17) + "Fokus</button>";
     h += '<button type="button" class="' + (chapterDone ? "done-btn" : "plain") +
@@ -2021,15 +2026,17 @@ function readerHTML() {
       h += '<button type="button" class="mini-play" data-action="audio-toggle" aria-label="' +
         (audio.status === "playing" ? "Jeda audio" : "Lanjut audio") + '">' +
         icon(audio.status === "playing" ? ICONS.pause : ICONS.play, 13) +
-        (audio.status === "playing" ? "Jeda" : "Lanjut") + "</button>";
+        (audio.status === "playing" ? "Pause" : "Lanjut") + "</button>";
     }
     [0.85, 1, 1.15].forEach(function (r) {
       h += '<button type="button" class="rate" aria-pressed="' + (audio.rate === r) +
         '" aria-label="Kecepatan audio ' + r + ' kali" data-action="audio-rate" data-rate="' + r + '">' +
         (r === 1 ? "1×" : String(r).replace(".", ",") + "×") + "</button>";
     });
-    h += '<button type="button" class="stop" data-action="audio-stop" aria-label="Berhenti mendengarkan">' +
-      icon(ICONS.stop, 12) + "Berhenti</button>";
+    h += '<button type="button" class="rate" data-action="audio-toggle" aria-label="' +
+      (audio.status === "playing" ? "Pause audio bacaan" : "Lanjut audio bacaan") + '">' +
+      icon(audio.status === "playing" ? ICONS.pause : ICONS.play, 13) +
+      (audio.status === "playing" ? "Pause" : "Lanjut") + "</button>";
     h += "</div>";
   }
   if (focusActive && audio.status === "idle") {
